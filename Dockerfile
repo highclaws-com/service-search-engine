@@ -20,9 +20,5 @@ COPY src/ /app/src/
 # Set Python path to easily run scripts from anywhere
 ENV PYTHONPATH=/app/src
 
-# When you add your Python search API (e.g., FastAPI), uncomment and modify below:
-# EXPOSE 8000
-# CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
-
-# Default command placeholder
-CMD ["python"]
+# Default command to run the daemon
+CMD ["python", "src/daemon.py"]
