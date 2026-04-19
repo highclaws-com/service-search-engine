@@ -1,0 +1,3 @@
+[submodule "tantivy_wrapper"]
+	path = tantivy_wrapper
+	url = git@github.com:highclaws-com/service-tantivy-wrapper.git

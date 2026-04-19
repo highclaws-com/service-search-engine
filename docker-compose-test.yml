@@ -13,6 +13,9 @@ services:
 
   tantivy:
     image: "ghcr.io/highclaws-com/service-tantivy:latest"
+    build:
+      context: ./tantivy_wrapper
+      dockerfile: Dockerfile
 
   daemon:
     build:
