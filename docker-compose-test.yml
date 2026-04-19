@@ -1,0 +1,41 @@
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 5
+
+  tantivy:
+    image: "ghcr.io/highclaws-com/service-tantivy:latest"
+
+  daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PYTHONUNBUFFERED=1
+      - EMBED_DIM=${EMBED_DIM:-384}
+      - FTS_URL=http://tantivy:8080
+      - DB_CONN_INFO=host=db port=5432 user=postgres password=password dbname=postgres
+      - DATA_DIR=/data
+    volumes:
+      - ${TEST_ROOT:-./test_data}:/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      tantivy:
+        condition: service_started
+    command: >
+      bash -c "
+      echo 'Waiting for Tantivy daemon to initialize...';
+      sleep 3;
+      python src/daemon.py
+      "

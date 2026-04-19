@@ -1,0 +1,197 @@
+import psycopg
+from typing import List, Optional
+import datetime
+
+
+class StateManager:
+    """
+    Manages the PostgreSQL database for tracking filesystem state.
+    """
+
+    def __init__(self, db_conn_info: str = "dbname=postgres user=postgres"):
+        self.conn_info = db_conn_info
+        self._init_db()
+
+    def _get_connection(self):
+        return psycopg.connect(self.conn_info, autocommit=True)
+
+    def _init_db(self):
+        """Initializes the database schema."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS file_state (
+                        path TEXT PRIMARY KEY,
+                        hash TEXT NOT NULL,
+                        mtime BIGINT NOT NULL,
+                        last_seen BIGINT NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS indexed_state (
+                        hash TEXT PRIMARY KEY,
+                        indexed_time TIMESTAMPTZ NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS path_tags (
+                        path TEXT PRIMARY KEY,
+                        tags TEXT[]
+                    )
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_hash ON file_state (hash)")
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_last_seen ON file_state (last_seen)"
+                )
+
+    def get_file_state(self, path: str) -> Optional[dict]:
+        """Retrieves the hash and mtime for a given file path."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT hash, mtime FROM file_state WHERE path = %s",
+                    (path,),
+                )
+                row = cur.fetchone()
+                if row:
+                    return {"hash": row[0], "mtime": row[1]}
+                return None
+
+    def get_paths_by_hash(self, hash: str) -> List[str]:
+        """Retrieves all valid file paths associated with a given content hash."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT path FROM file_state WHERE hash = %s", (hash,))
+                return [row[0] for row in cur.fetchall()]
+
+    def get_path_tags(self, path: str) -> List[str]:
+        """Retrieves path_tags for a given file path."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT tags FROM path_tags WHERE path = %s",
+                    (path,),
+                )
+                row = cur.fetchone()
+                if row:
+                    return row[0] or []
+                return []
+
+    def get_path_tags_batched(self, paths: List[str]) -> dict:
+        """Retrieves path_tags and indexed state for a given list of file paths."""
+        if not paths:
+            return {}
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT p.path, pt.tags, i.indexed_time
+                    FROM UNNEST(%s::text[]) AS p(path)
+                    LEFT JOIN path_tags pt ON p.path = pt.path
+                    LEFT JOIN file_state fs ON p.path = fs.path
+                    LEFT JOIN indexed_state i ON fs.hash = i.hash
+                    WHERE pt.path IS NOT NULL OR fs.path IS NOT NULL
+                    """,
+                    (paths,),
+                )
+                return {
+                    row[0]: {
+                        "tags": row[1] or [],
+                        "indexed_time": row[2],
+                    }
+                    for row in cur.fetchall()
+                }
+
+    def update_path_tags(self, path: str, path_tags: List[str]) -> bool:
+        """Updates path_tags for a given path. Returns True."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO path_tags (path, tags)
+                    VALUES (%s, %s)
+                    ON CONFLICT(path) DO UPDATE SET
+                        tags = EXCLUDED.tags
+                    """,
+                    (path, path_tags),
+                )
+                return True
+
+    def update_last_seen(self, paths: List[str], scan_start_time: int):
+        """Batch updates the last_seen timestamp for unchanged files."""
+        if not paths:
+            return
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                data = [(scan_start_time, path) for path in paths]
+                cur.executemany(
+                    "UPDATE file_state SET last_seen = %s WHERE path = %s", data
+                )
+
+    def record_indexed_time(self, hashes: List[str]):
+        """Batch updates the indexed_time timestamp."""
+        if not hashes:
+            return
+
+        indexed_time = datetime.datetime.now(datetime.timezone.utc)
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                data = [(h, indexed_time) for h in hashes]
+                cur.executemany(
+                    """
+                    INSERT INTO indexed_state (hash, indexed_time)
+                    VALUES (%s, %s)
+                    ON CONFLICT (hash) DO UPDATE SET
+                        indexed_time = EXCLUDED.indexed_time
+                    """,
+                    data
+                )
+
+    def upsert_file_state(
+        self,
+        path: str,
+        hash: str,
+        mtime: int,
+        last_seen: int,
+    ):
+        """Inserts or updates the state of a new or modified file."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO file_state (path, hash, mtime, last_seen)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT(path) DO UPDATE SET
+                        hash = EXCLUDED.hash,
+                        mtime = EXCLUDED.mtime,
+                        last_seen = EXCLUDED.last_seen
+                """,
+                    (path, hash, mtime, last_seen),
+                )
+
+    def iter_orphaned_hashes(self, scan_start_time: int, batch_size: int = 1000):
+        """
+        Using a generator prevents loading massive lists of hashes into memory at once.
+        """
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT hash FROM file_state
+                    WHERE hash IN (SELECT hash FROM file_state WHERE last_seen < %s)
+                    AND hash NOT IN (SELECT hash FROM file_state WHERE last_seen >= %s)
+                """,
+                    (scan_start_time, scan_start_time),
+                )
+                while True:
+                    rows = cur.fetchmany(batch_size)
+                    if not rows:
+                        break
+                    yield [row[0] for row in rows]
+
+    def remove_ghost_paths(self, scan_start_time: int):
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM file_state WHERE last_seen < %s", (scan_start_time,)
+                )

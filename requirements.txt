@@ -1,0 +1,9 @@
+markitdown[pdf,docx,pptx,xlsx,xls]
+pymupdf4llm
+psycopg[binary]
+pgvector
+requests
+fastapi
+uvicorn
+pydantic
+fastembed

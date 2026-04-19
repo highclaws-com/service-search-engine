@@ -1,0 +1,400 @@
+import os
+import requests
+import psycopg
+from pgvector.psycopg import register_vector
+from typing import List, Dict, Any, Optional
+from collections import defaultdict
+
+from emb_provider import emb_provider_api
+
+HF_TOKEN = os.environ.get("HF_TOKEN")
+EMBED_DIM = os.environ.get("EMBED_DIM")
+_, EMBED_MAX_TOKENS = emb_provider_api(dict(token=HF_TOKEN), "placeholder.")
+
+
+class EngineManager:
+    """
+    Manages PostgreSQL for vector chunks and Tantivy via an HTTP daemon for FTS.
+    """
+
+    def __init__(
+        self,
+        db_conn_info: str = "dbname=postgres user=postgres",
+        fts_url: str = "http://127.0.0.1:8080",
+    ):
+        self.conn_info = db_conn_info
+        self.fts_url = fts_url.rstrip("/")
+        self._init_db()
+
+    def _get_connection(self):
+        conn = psycopg.connect(self.conn_info, autocommit=True)
+        try:
+            conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
+        register_vector(conn)
+        return conn
+
+    def _init_db(self):
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"""
+                    CREATE TABLE IF NOT EXISTS document_vec_chunks (
+                        chunk_id SERIAL PRIMARY KEY,
+                        hash TEXT NOT NULL,
+                        start_byte INTEGER NOT NULL,
+                        end_byte INTEGER NOT NULL,
+                        vector halfvec({EMBED_DIM}),
+                        tags TEXT[]
+                    )
+                """)
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_vec_hash ON document_vec_chunks (hash)"
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_vec_tags ON document_vec_chunks USING GIN (tags)"
+                )
+
+    def build_vector_index(self, lists: int = 100):
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS idx_vec_vector
+                    ON document_vec_chunks USING ivfflat (vector halfvec_cosine_ops)
+                    WITH (lists = {lists})
+                    """
+                )
+
+    @classmethod
+    def split_chunks(cls, text: str, max_chars=1000, overlap=None):
+        """
+        Splits text into chunks of at most `max_chars`, with specified `overlap`.
+        Returns a list of dictionaries containing chunk metadata (excluding vectors).
+        """
+        if overlap is None:
+            overlap = int(0.1 * max_chars)
+        chunks = []
+        text_length = len(text)
+        start = 0
+        while start < text_length:
+            end = min(start + max_chars, text_length)
+
+            # Try to find a nice breaking point (newline or space) if not at the end
+            if end < text_length:
+                # Look back up to overlap characters for a newline
+                last_newline = text.rfind("\n", max(start, end - overlap), end)
+                if last_newline != -1:
+                    end = last_newline + 1
+                else:
+                    # Look back for a space
+                    last_space = text.rfind(" ", max(start, end - overlap), end)
+                    if last_space != -1:
+                        end = last_space + 1
+
+            chunk_dict = {
+                "start_byte": start,
+                "end_byte": end,
+                "text": text[start:end],
+            }
+            chunks.append(chunk_dict)
+
+            if end == text_length:
+                break
+
+            start = max(0, end - overlap)
+
+        return chunks
+
+    @classmethod
+    def embedding(cls, chunk_text):
+        vector, _ = emb_provider_api(dict(token=HF_TOKEN), chunk_text)
+        assert EMBED_DIM and len(vector) >= int(EMBED_DIM), (
+            f"EMBED_DIM {EMBED_DIM} not satisfied by vector of length {len(vector)}!"
+        )
+        return vector[: int(EMBED_DIM)]
+
+    def insert_semantic_docs(self, docs: List[Dict[str, Any]]):
+        max_chars = EMBED_MAX_TOKENS * 4
+
+        all_chunks = []
+        for doc in docs:
+            doc_chunks = self.split_chunks(doc["text"], max_chars=max_chars)
+            print(
+                f"  -> Vectorizing {doc['info']} ({len(doc_chunks)} chunks)...",
+                flush=True,
+            )
+            for i, chunk in enumerate(doc_chunks):
+                if i > 0 and i % 50 == 0:
+                    print(
+                        f"     ... processed {i}/{len(doc_chunks)} chunks", flush=True
+                    )
+
+                try:
+                    all_chunks.append(
+                        (
+                            doc["hash"],
+                            chunk["start_byte"],
+                            chunk["end_byte"],
+                            self.embedding(chunk["text"]),
+                            doc.get("tags", []),
+                        )
+                    )
+                except Exception as e:
+                    print(
+                        f"     Warning: Failed to embed chunk {i + 1}/{len(doc_chunks)}: {e}"
+                    )
+
+        if not all_chunks:
+            return 0
+
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO document_vec_chunks (hash, start_byte, end_byte, vector, tags)
+                    VALUES (%s, %s, %s, %s, %s)
+                """,
+                    all_chunks,
+                )
+        return len(all_chunks)
+
+    def insert_keywords_docs(self, docs: List[Dict[str, Any]], commit: bool = True):
+        if not docs:
+            return
+
+        docs_payload = []
+        max_chars = 100_000  # 100KB max chars
+        for doc in docs:
+            doc_chunks = self.split_chunks(doc["text"], max_chars=max_chars)
+            for i, chunk in enumerate(doc_chunks):
+                # Copy the list so we don't mutate the original tags
+                tags = list(doc.get("tags", []))
+                if i > 0:
+                    tags.append(f"[fts_chunk:{i+1}]")
+
+                docs_payload.append(
+                    {
+                        "hash": doc["hash"],
+                        "text": chunk["text"],
+                        "tags": tags,
+                    }
+                )
+
+        try:
+            requests.post(
+                f"{self.fts_url}/index_docs",
+                json={"docs": docs_payload, "commit": commit},
+                timeout=300,
+            )
+        except requests.RequestException as e:
+            print(f"Warning: Failed to index FTS documents: {e}")
+
+    def delete_by_hashes(self, hashes: List[str], batch_size: int = 128):
+        if not hashes:
+            return
+
+        # 1. Prune Postgres
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                for i in range(0, len(hashes), batch_size):
+                    batch = hashes[i : i + batch_size]
+                    cur.execute(
+                        "DELETE FROM document_vec_chunks WHERE hash = ANY(%s)",
+                        (batch,),
+                    )
+
+        # 2. Prune Tantivy FTS via Daemon
+        try:
+            requests.post(f"{self.fts_url}/delete", json={"hashes": hashes}, timeout=30)
+        except requests.RequestException as e:
+            print(f"Warning: Failed to delete from FTS daemon: {e}")
+
+    def _enrich_with_state(self, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not results:
+            return results
+
+        hashes = list(set(res["hash"] for res in results))
+        if not hashes:
+            return results
+
+        hash_to_paths = defaultdict(dict)
+
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT fs.hash, fs.path, pt.tags
+                    FROM file_state fs
+                    LEFT JOIN path_tags pt ON fs.path = pt.path
+                    WHERE fs.hash = ANY(%s)
+                """, (hashes,))
+
+                for row in cur.fetchall():
+                    hash, path, tags = row
+                    if path:
+                        hash_to_paths[hash][path] = tags or []
+
+        for res in results:
+            res["paths"] = hash_to_paths.get(res["hash"], {})
+
+        return results
+
+    def search_vector(
+        self,
+        query_vector: List[float],
+        tags: Optional[List[str]] = None,
+        limit: int = 10,
+        snippet_margin: int = 20,
+        enrich: bool = True,
+    ):
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                query = """
+                    SELECT hash, start_byte, end_byte, vector <=> %s::halfvec AS distance
+                    FROM document_vec_chunks
+                """
+                params: list[Any] = [query_vector]
+                if tags:
+                    query += " WHERE tags @> %s"
+                    params.append(tags)
+                query += " ORDER BY distance ASC LIMIT %s"
+                params.append(limit)
+
+                cur.execute(query, params)
+                rows = cur.fetchall()
+
+                # Fetch full text for snippets
+                doc_texts = {}
+                if hashes_to_fetch := list(set([row[0] for row in rows])):
+                    try:
+                        resp = requests.post(
+                            f"{self.fts_url}/docs",
+                            json={"hashes": hashes_to_fetch},
+                            timeout=10,
+                        )
+                        if resp.status_code == 200:
+                            doc_texts = resp.json().get("docs", {})
+                    except requests.RequestException as e:
+                        print(f"Warning: Failed to fetch docs from FTS daemon: {e}")
+
+                results = []
+
+                for row in rows:
+                    hash, start_byte, end_byte, dist = row
+                    text = doc_texts.get(hash, "")
+                    snippet = ""
+                    if text:
+                        header_offset = text.find("\n\n")
+                        if header_offset != -1:
+                            header_offset += 2
+                        else:
+                            header_offset = 0
+
+                        ctx_start = max(
+                            header_offset, header_offset + start_byte - snippet_margin
+                        )
+                        ctx_end = min(
+                            len(text), header_offset + end_byte + snippet_margin
+                        )
+                        snippet = text[ctx_start:ctx_end]
+                        if ctx_start > header_offset:
+                            snippet = "..." + snippet
+                        if ctx_end < len(text):
+                            snippet = snippet + "..."
+
+                    results.append(
+                        {
+                            "hash": hash,
+                            "start_byte": start_byte,
+                            "end_byte": end_byte,
+                            "score": max(0.0, 1.0 - dist),
+                            "snippet": snippet,
+                        }
+                    )
+                if enrich:
+                    return self._enrich_with_state(results)
+                return results
+
+    def search_fts(
+        self,
+        keyword_query: str,
+        tags: Optional[List[str]] = None,
+        limit: int = 10,
+        snippet_length: int = 200,
+        enrich: bool = True,
+    ):
+        try:
+            payload = dict(
+                q=keyword_query,
+                limit=limit,
+                tags=(tags or []),
+                snippet_length=snippet_length,
+            )
+            resp = requests.post(
+                f"{self.fts_url}/search",
+                json=payload,
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                # Returning (hash, score, snippet)
+                results = resp.json()
+                if enrich:
+                    return self._enrich_with_state(results)
+                return results
+            return []
+        except requests.RequestException as e:
+            print(f"Warning: Failed to query FTS daemon: {e}")
+            return []
+
+    def hybrid_search(
+        self,
+        query_vector: List[float],
+        keyword_query: str,
+        tags: Optional[List[str]] = None,
+        limit: int = 10,
+        snippet_margin: int = 20,
+        snippet_length: int = 200,
+    ):
+        # Over-fetch candidates (limit * 2) in hybrid search
+        vec_results = self.search_vector(
+            query_vector, tags=tags, limit=limit * 2, snippet_margin=snippet_margin, enrich=False
+        )
+        fts_results = self.search_fts(
+            keyword_query, tags=tags, limit=limit * 2, snippet_length=snippet_length, enrich=False
+        )
+
+        # 1. Process FTS ranks (best chunk per hash)
+        fts_dict = dict()
+        for rank, res in enumerate(fts_results, 1):
+            hash = res["hash"]
+            if hash not in fts_dict:
+                fts_dict[hash] = dict(**res, rank=rank)
+
+        # 2. Process Vector ranks (best chunk per hash)
+        vec_dict = dict()
+        for rank, res in enumerate(vec_results, 1):
+            hash = res["hash"]
+            if hash not in vec_dict:
+                vec_dict[hash] = dict(**res, rank=rank)
+
+        # 3. Combine and sort
+        rrf = lambda rank: 1.0 / (60 + rank) if rank is not None else 0.0
+        final_results = []
+        for hash in set(list(fts_dict.keys()) + list(vec_dict.keys())):
+            fts_item = fts_dict.get(hash, dict())
+            vec_item = vec_dict.get(hash, dict())
+            final_results.append(
+                dict(
+                    hash=hash,
+                    fts_score=fts_item.get("score", 0),
+                    vec_score=vec_item.get("score", 0),
+                    fts_snippet=fts_item.get("snippet", ""),
+                    vec_snippet=vec_item.get("snippet", ""),
+                    vec_start_byte=vec_item.get("start_byte", 0),
+                    vec_end_byte=vec_item.get("end_byte", -1),
+                    score=rrf(fts_item.get("rank")) + rrf(vec_item.get("rank")),
+                )
+            )
+
+        final_results.sort(key=lambda x: x["score"], reverse=True)
+        return self._enrich_with_state(final_results[:limit])
