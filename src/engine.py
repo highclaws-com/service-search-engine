@@ -192,6 +192,8 @@ class EngineManager:
                         "hash": doc["hash"],
                         "text": chunk["text"],
                         "tags": tags,
+                        "start_byte": chunk["start_byte"],
+                        "end_byte": chunk["end_byte"],
                     }
                 )
 
@@ -405,6 +407,8 @@ class EngineManager:
                     vec_score=vec_item.get("score", 0),
                     fts_snippet=fts_item.get("snippet", ""),
                     vec_snippet=vec_item.get("snippet", ""),
+                    fts_start_byte=fts_item.get("start_byte", 0),
+                    fts_end_byte=fts_item.get("end_byte", -1),
                     vec_start_byte=vec_item.get("start_byte", 0),
                     vec_end_byte=vec_item.get("end_byte", -1),
                     score=rrf(fts_item.get("rank")) + rrf(vec_item.get("rank")),
