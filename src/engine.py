@@ -240,23 +240,27 @@ class EngineManager:
             return results
 
         hash_to_paths = defaultdict(dict)
+        hash_to_mtime = {}
 
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT fs.hash, fs.path, pt.tags
+                    SELECT fs.hash, fs.path, pt.tags, fs.mtime
                     FROM file_state fs
                     LEFT JOIN path_tags pt ON fs.path = pt.path
                     WHERE fs.hash = ANY(%s)
                 """, (hashes,))
 
                 for row in cur.fetchall():
-                    hash, path, tags = row
+                    hash, path, tags, mtime = row
                     if path:
                         hash_to_paths[hash][path] = tags or []
+                    if mtime:
+                        hash_to_mtime[hash] = mtime
 
         for res in results:
             res["paths"] = hash_to_paths.get(res["hash"], {})
+            res["mtime"] = hash_to_mtime.get(res["hash"], 0)
 
         return results
 
