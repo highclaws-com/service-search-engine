@@ -40,7 +40,7 @@ app = FastAPI(
 
 
 class FtsSearchQuery(BaseModel):
-    query: str = Field(max_length=500)
+    query: str = Field(default="", max_length=500)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
     limit: int = Field(default=10, le=100)
     snippet_length: int = Field(default=200, le=1000)
@@ -54,7 +54,7 @@ class VecSearchQuery(BaseModel):
 
 
 class HybridSearchQuery(BaseModel):
-    query: str = Field(max_length=500)
+    query: str = Field(default="", max_length=500)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
     limit: int = Field(default=10, le=100)
     snippet_margin: int = Field(default=20, le=1000)
@@ -103,7 +103,7 @@ def search_hybrid(q: HybridSearchQuery):
         raise HTTPException(status_code=503, detail="Search engine not initialized")
 
     try:
-        query_vector = EngineManager.embedding(q.query)
+        query_vector = EngineManager.embedding(q.query) if q.query else []
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Failed to generate embedding: {e}"

@@ -369,9 +369,11 @@ class EngineManager:
         snippet_length: int = 200,
     ):
         # Over-fetch candidates (limit * 2) in hybrid search
-        vec_results = self.search_vector(
-            query_vector, tags=tags, limit=limit * 2, snippet_margin=snippet_margin, enrich=False
-        )
+        vec_results = []
+        if query_vector:
+            vec_results = self.search_vector(
+                query_vector, tags=tags, limit=limit * 2, snippet_margin=snippet_margin, enrich=False
+            )
         fts_results = self.search_fts(
             keyword_query, tags=tags, limit=limit * 2, snippet_length=snippet_length, enrich=False
         )
