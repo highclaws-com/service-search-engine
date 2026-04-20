@@ -42,6 +42,8 @@ app = FastAPI(
 class FtsSearchQuery(BaseModel):
     query: str = Field(default="", max_length=500)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
+    mtime_gte: Optional[int] = Field(default=None)
+    mtime_lte: Optional[int] = Field(default=None)
     limit: int = Field(default=10, le=100)
     snippet_length: int = Field(default=200, le=1000)
 
@@ -49,6 +51,8 @@ class FtsSearchQuery(BaseModel):
 class VecSearchQuery(BaseModel):
     query: str = Field(max_length=500)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
+    mtime_gte: Optional[int] = Field(default=None)
+    mtime_lte: Optional[int] = Field(default=None)
     limit: int = Field(default=10, le=100)
     snippet_margin: int = Field(default=20, le=1000)
 
@@ -56,6 +60,8 @@ class VecSearchQuery(BaseModel):
 class HybridSearchQuery(BaseModel):
     query: str = Field(default="", max_length=500)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
+    mtime_gte: Optional[int] = Field(default=None)
+    mtime_lte: Optional[int] = Field(default=None)
     limit: int = Field(default=10, le=100)
     snippet_margin: int = Field(default=20, le=1000)
     snippet_length: int = Field(default=200, le=1000)
@@ -69,6 +75,8 @@ def search_fts(q: FtsSearchQuery):
     results = engine.search_fts(
         keyword_query=q.query,
         tags=q.tags,
+        mtime_gte=q.mtime_gte,
+        mtime_lte=q.mtime_lte,
         limit=q.limit,
         snippet_length=q.snippet_length,
     )
@@ -91,6 +99,8 @@ def search_vec(q: VecSearchQuery):
     results = engine.search_vector(
         query_vector=query_vector,
         tags=q.tags,
+        mtime_gte=q.mtime_gte,
+        mtime_lte=q.mtime_lte,
         limit=q.limit,
         snippet_margin=q.snippet_margin,
     )
@@ -113,6 +123,8 @@ def search_hybrid(q: HybridSearchQuery):
         query_vector=query_vector,
         keyword_query=q.query,
         tags=q.tags,
+        mtime_gte=q.mtime_gte,
+        mtime_lte=q.mtime_lte,
         limit=q.limit,
         snippet_margin=q.snippet_margin,
         snippet_length=q.snippet_length,

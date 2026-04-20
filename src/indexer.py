@@ -82,9 +82,9 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
         info = dict(filepath=virtual_path)
         return (
             # for fulltext search
-            dict(hash=hash, text=tags_line + "\n\n" + fulltext, tags=tags, info=info),
+            dict(hash=hash, text=tags_line + "\n\n" + fulltext, tags=tags, info=info, mtime=mtime),
             # for vector search
-            dict(hash=hash, text=fulltext, tags=tags, info=info),
+            dict(hash=hash, text=fulltext, tags=tags, info=info, mtime=mtime),
         )
     return False
 

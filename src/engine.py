@@ -192,6 +192,7 @@ class EngineManager:
                         "hash": doc["hash"],
                         "text": chunk["text"],
                         "tags": tags,
+                        "mtime": doc.get("mtime", 0),
                         "start_byte": chunk["start_byte"],
                         "end_byte": chunk["end_byte"],
                     }
@@ -263,6 +264,8 @@ class EngineManager:
         self,
         query_vector: List[float],
         tags: Optional[List[str]] = None,
+        mtime_gte: Optional[int] = None,
+        mtime_lte: Optional[int] = None,
         limit: int = 10,
         snippet_margin: int = 20,
         enrich: bool = True,
@@ -274,9 +277,27 @@ class EngineManager:
                     FROM document_vec_chunks
                 """
                 params: list[Any] = [query_vector]
+                where_clauses = []
+
+                if mtime_gte is not None or mtime_lte is not None:
+                    time_conditions = []
+                    if mtime_gte is not None:
+                        time_conditions.append("mtime >= %s")
+                        params.append(mtime_gte)
+                    if mtime_lte is not None:
+                        time_conditions.append("mtime <= %s")
+                        params.append(mtime_lte)
+
+                    time_clause = " AND ".join(time_conditions)
+                    where_clauses.append(f"hash IN (SELECT hash FROM file_state WHERE {time_clause})")
+
                 if tags:
-                    query += " WHERE tags @> %s"
+                    where_clauses.append("tags @> %s")
                     params.append(tags)
+
+                if where_clauses:
+                    query += " WHERE " + " AND ".join(where_clauses)
+
                 query += " ORDER BY distance ASC LIMIT %s"
                 params.append(limit)
 
@@ -334,6 +355,8 @@ class EngineManager:
         self,
         keyword_query: str,
         tags: Optional[List[str]] = None,
+        mtime_gte: Optional[int] = None,
+        mtime_lte: Optional[int] = None,
         limit: int = 10,
         snippet_length: int = 200,
         enrich: bool = True,
@@ -345,6 +368,11 @@ class EngineManager:
                 tags=(tags or []),
                 snippet_length=snippet_length,
             )
+            if mtime_gte is not None:
+                payload["mtime_gte"] = mtime_gte
+            if mtime_lte is not None:
+                payload["mtime_lte"] = mtime_lte
+
             resp = requests.post(
                 f"{self.fts_url}/search",
                 json=payload,
@@ -366,6 +394,8 @@ class EngineManager:
         query_vector: List[float],
         keyword_query: str,
         tags: Optional[List[str]] = None,
+        mtime_gte: Optional[int] = None,
+        mtime_lte: Optional[int] = None,
         limit: int = 10,
         snippet_margin: int = 20,
         snippet_length: int = 200,
@@ -374,10 +404,13 @@ class EngineManager:
         vec_results = []
         if query_vector:
             vec_results = self.search_vector(
-                query_vector, tags=tags, limit=limit * 2, snippet_margin=snippet_margin, enrich=False
+                query_vector, tags=tags, mtime_gte=mtime_gte, mtime_lte=mtime_lte,
+                limit=limit * 2, snippet_margin=snippet_margin, enrich=False
             )
+
         fts_results = self.search_fts(
-            keyword_query, tags=tags, limit=limit * 2, snippet_length=snippet_length, enrich=False
+            keyword_query, tags=tags, mtime_gte=mtime_gte, mtime_lte=mtime_lte,
+            limit=limit * 2, snippet_length=snippet_length, enrich=False
         )
 
         # 1. Process FTS ranks (best chunk per hash)
