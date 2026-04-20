@@ -54,6 +54,12 @@ class EngineManager:
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_vec_tags ON document_vec_chunks USING GIN (tags)"
                 )
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS document_texts (
+                        hash TEXT PRIMARY KEY,
+                        text TEXT NOT NULL
+                    )
+                """)
 
     def build_vector_index(self, lists: int = 100):
         with self._get_connection() as conn:
@@ -157,6 +163,14 @@ class EngineManager:
                 """,
                     all_chunks,
                 )
+                cur.executemany(
+                    """
+                    INSERT INTO document_texts (hash, text)
+                    VALUES (%s, %s)
+                    ON CONFLICT (hash) DO UPDATE SET text = EXCLUDED.text
+                """,
+                    [(doc["hash"], doc["text"]) for doc in docs]
+                )
         return len(all_chunks)
 
     def insert_keywords_docs(self, docs: List[Dict[str, Any]], commit: bool = True):
@@ -185,7 +199,7 @@ class EngineManager:
             requests.post(
                 f"{self.fts_url}/index_docs",
                 json={"docs": docs_payload, "commit": commit},
-                timeout=300,
+                timeout=16,
             )
         except requests.RequestException as e:
             print(f"Warning: Failed to index FTS documents: {e}")
@@ -201,6 +215,10 @@ class EngineManager:
                     batch = hashes[i : i + batch_size]
                     cur.execute(
                         "DELETE FROM document_vec_chunks WHERE hash = ANY(%s)",
+                        (batch,),
+                    )
+                    cur.execute(
+                        "DELETE FROM document_texts WHERE hash = ANY(%s)",
                         (batch,),
                     )
 
@@ -266,19 +284,14 @@ class EngineManager:
                 # Fetch full text for snippets
                 doc_texts = {}
                 if hashes_to_fetch := list(set([row[0] for row in rows])):
-                    try:
-                        resp = requests.post(
-                            f"{self.fts_url}/docs",
-                            json={"hashes": hashes_to_fetch},
-                            timeout=10,
-                        )
-                        if resp.status_code == 200:
-                            doc_texts = resp.json().get("docs", {})
-                    except requests.RequestException as e:
-                        print(f"Warning: Failed to fetch docs from FTS daemon: {e}")
+                    cur.execute(
+                        "SELECT hash, text FROM document_texts WHERE hash = ANY(%s)",
+                        (hashes_to_fetch,),
+                    )
+                    for h, t in cur.fetchall():
+                        doc_texts[h] = t
 
                 results = []
-
                 for row in rows:
                     hash, start_byte, end_byte, dist = row
                     text = doc_texts.get(hash, "")
