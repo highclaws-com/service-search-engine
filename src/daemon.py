@@ -4,7 +4,7 @@ from typing import List, Optional, Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, BackgroundTasks, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, validator
 import uvicorn
 
 from engine import EngineManager
@@ -172,7 +172,15 @@ class PathsRequest(BaseModel):
 
 class UpdateTagsRequest(BaseModel):
     path: str
-    path_tags: List[str] = Field(max_length=50)
+    path_tags: List[str] = Field(max_length=3)
+    force: bool = False
+
+    @validator("path")
+    def validate_path(cls, v):
+        if not v.startswith("/"):
+            raise ValueError("Path must be an absolute path starting with a slash.")
+        v = os.path.normpath(v)
+        return v
 
 
 @app.post("/api/v1/tags/lookup")
@@ -187,8 +195,13 @@ def update_tags(req: UpdateTagsRequest):
     if state_mgr is None:
         raise HTTPException(status_code=503, detail="State manager not initialized")
 
+    if not req.force:
+        real_path = DATA_DIR.rstrip("/") + req.path
+        if not os.path.isfile(real_path):
+            raise HTTPException(status_code=400, detail="Path does not exist or is not a file")
+
     state_mgr.update_path_tags(req.path, req.path_tags)
-    return {"status": "success", "message": "Tags updated"}
+    return {"status": "success", "message": "Tags updated", "path": req.path}
 
 
 @app.get("/api/v1/status")
