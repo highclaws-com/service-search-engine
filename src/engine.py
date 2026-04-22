@@ -245,10 +245,15 @@ class EngineManager:
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT fs.hash, fs.path, pt.tags, fs.mtime
-                    FROM file_state fs
+                    SELECT h.hash, fs.path, pt.tags, fs.mtime
+                    FROM unnest(%s::text[]) AS h(hash)
+                    CROSS JOIN LATERAL (
+                        SELECT path, mtime
+                        FROM file_state
+                        WHERE hash = h.hash
+                        LIMIT 5
+                    ) fs
                     LEFT JOIN path_tags pt ON fs.path = pt.path
-                    WHERE fs.hash = ANY(%s)
                 """, (hashes,))
 
                 for row in cur.fetchall():
