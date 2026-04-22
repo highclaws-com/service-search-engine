@@ -115,6 +115,11 @@ class StateManager:
                     """,
                     (path, path_tags),
                 )
+                # Invalidate file_state mtime so the next indexing pass picks up tag changes
+                cur.execute(
+                    "UPDATE file_state SET mtime = 0 WHERE path = %s",
+                    (path,)
+                )
                 return True
 
     def update_last_seen(self, paths: List[str], scan_start_time: int):
