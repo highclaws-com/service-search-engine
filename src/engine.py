@@ -239,8 +239,9 @@ class EngineManager:
         if not hashes:
             return results
 
-        hash_to_paths = defaultdict(dict)
+        hash_to_paths = defaultdict(list)
         hash_to_mtime = {}
+
         with self._get_connection() as conn:
             with conn.cursor() as cur:
                 if path_prefix:
@@ -265,15 +266,29 @@ class EngineManager:
                     LEFT JOIN path_tags pt ON fs.path = pt.path
                 """, params)
 
-                for row in cur.fetchall():
+                # Fetch all rows and then process them
+                rows = cur.fetchall()
+
+                # Because we don't have an outer ORDER BY, we sort the rows in Python
+                # to guarantee the correct order for each hash's paths
+                if path_prefix:
+                    rows.sort(key=lambda x: (
+                        x[0], # hash
+                        0 if x[1].startswith(path_prefix) else 1, # path_prefix match first
+                        x[1] # path asc
+                    ))
+                else:
+                    rows.sort(key=lambda x: (x[0], x[1]))
+
+                for row in rows:
                     hash, path, tags, mtime = row
                     if path:
-                        hash_to_paths[hash][path] = tags or []
+                        hash_to_paths[hash].append({"path": path, "tags": tags or []})
                     if mtime:
                         hash_to_mtime[hash] = mtime
 
         for res in results:
-            res["paths"] = hash_to_paths.get(res["hash"], {})
+            res["paths"] = hash_to_paths.get(res["hash"], [])
             res["mtime"] = hash_to_mtime.get(res["hash"], 0)
 
         return results
