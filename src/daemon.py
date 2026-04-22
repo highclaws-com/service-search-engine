@@ -44,6 +44,7 @@ class FtsSearchQuery(BaseModel):
     tags: Optional[List[str]] = Field(default=None, max_length=20)
     mtime_gte: Optional[int] = Field(default=None)
     mtime_lte: Optional[int] = Field(default=None)
+    path_prefix: Optional[str] = Field(default=None, max_length=100)
     limit: int = Field(default=10, le=100)
     snippet_length: int = Field(default=200, le=1000)
 
@@ -53,6 +54,7 @@ class VecSearchQuery(BaseModel):
     tags: Optional[List[str]] = Field(default=None, max_length=20)
     mtime_gte: Optional[int] = Field(default=None)
     mtime_lte: Optional[int] = Field(default=None)
+    path_prefix: Optional[str] = Field(default=None, max_length=100)
     limit: int = Field(default=10, le=100)
     snippet_margin: int = Field(default=20, le=1000)
 
@@ -62,6 +64,7 @@ class HybridSearchQuery(BaseModel):
     tags: Optional[List[str]] = Field(default=None, max_length=20)
     mtime_gte: Optional[int] = Field(default=None)
     mtime_lte: Optional[int] = Field(default=None)
+    path_prefix: Optional[str] = Field(default=None, max_length=100)
     limit: int = Field(default=10, le=100)
     snippet_margin: int = Field(default=20, le=1000)
     snippet_length: int = Field(default=200, le=1000)
@@ -77,6 +80,7 @@ def search_fts(q: FtsSearchQuery):
         tags=q.tags,
         mtime_gte=q.mtime_gte,
         mtime_lte=q.mtime_lte,
+        path_prefix=q.path_prefix,
         limit=q.limit,
         snippet_length=q.snippet_length,
     )
@@ -101,6 +105,7 @@ def search_vec(q: VecSearchQuery):
         tags=q.tags,
         mtime_gte=q.mtime_gte,
         mtime_lte=q.mtime_lte,
+        path_prefix=q.path_prefix,
         limit=q.limit,
         snippet_margin=q.snippet_margin,
     )
@@ -125,6 +130,7 @@ def search_hybrid(q: HybridSearchQuery):
         tags=q.tags,
         mtime_gte=q.mtime_gte,
         mtime_lte=q.mtime_lte,
+        path_prefix=q.path_prefix,
         limit=q.limit,
         snippet_margin=q.snippet_margin,
         snippet_length=q.snippet_length,

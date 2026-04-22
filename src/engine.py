@@ -231,7 +231,7 @@ class EngineManager:
         except requests.RequestException as e:
             print(f"Warning: Failed to delete from FTS daemon: {e}")
 
-    def _enrich_with_state(self, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _enrich_with_state(self, results: List[Dict[str, Any]], path_prefix: Optional[str] = None):
         if not results:
             return results
 
@@ -241,20 +241,29 @@ class EngineManager:
 
         hash_to_paths = defaultdict(dict)
         hash_to_mtime = {}
-
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("""
+                if path_prefix:
+                    path_like = path_prefix if path_prefix.endswith('/') else path_prefix + '/'
+                    path_like = f"{path_like}%"
+                    order_by_clause = "ORDER BY CASE WHEN path LIKE %s::text THEN 1 ELSE 0 END DESC, path ASC"
+                    params = (hashes, path_like)
+                else:
+                    order_by_clause = "ORDER BY path ASC"
+                    params = (hashes,)
+
+                cur.execute(f"""
                     SELECT h.hash, fs.path, pt.tags, fs.mtime
                     FROM unnest(%s::text[]) AS h(hash)
                     CROSS JOIN LATERAL (
                         SELECT path, mtime
                         FROM file_state
                         WHERE hash = h.hash
+                        {order_by_clause}
                         LIMIT 5
                     ) fs
                     LEFT JOIN path_tags pt ON fs.path = pt.path
-                """, (hashes,))
+                """, params)
 
                 for row in cur.fetchall():
                     hash, path, tags, mtime = row
@@ -275,6 +284,7 @@ class EngineManager:
         tags: Optional[List[str]] = None,
         mtime_gte: Optional[int] = None,
         mtime_lte: Optional[int] = None,
+        path_prefix: Optional[str] = None,
         limit: int = 10,
         snippet_margin: int = 20,
         enrich: bool = True,
@@ -357,7 +367,7 @@ class EngineManager:
                         }
                     )
                 if enrich:
-                    return self._enrich_with_state(results)
+                    return self._enrich_with_state(results, path_prefix=path_prefix)
                 return results
 
     def search_fts(
@@ -366,6 +376,7 @@ class EngineManager:
         tags: Optional[List[str]] = None,
         mtime_gte: Optional[int] = None,
         mtime_lte: Optional[int] = None,
+        path_prefix: Optional[str] = None,
         limit: int = 10,
         snippet_length: int = 200,
         enrich: bool = True,
@@ -391,7 +402,7 @@ class EngineManager:
                 # Returning (hash, score, snippet)
                 results = resp.json()
                 if enrich:
-                    return self._enrich_with_state(results)
+                    return self._enrich_with_state(results, path_prefix=path_prefix)
                 return results
             return []
         except requests.RequestException as e:
@@ -405,6 +416,7 @@ class EngineManager:
         tags: Optional[List[str]] = None,
         mtime_gte: Optional[int] = None,
         mtime_lte: Optional[int] = None,
+        path_prefix: Optional[str] = None,
         limit: int = 10,
         snippet_margin: int = 20,
         snippet_length: int = 200,
@@ -458,4 +470,4 @@ class EngineManager:
             )
 
         final_results.sort(key=lambda x: x["score"], reverse=True)
-        return self._enrich_with_state(final_results[:limit])
+        return self._enrich_with_state(final_results[:limit], path_prefix=path_prefix)
