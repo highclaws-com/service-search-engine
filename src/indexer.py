@@ -177,9 +177,8 @@ def index_directory(
     # Prune ghost paths from Postgres state
     state_manager.remove_ghost_paths(scan_start_time)
 
-    if new_files > 0:
-        print("\nPhase 3: Optimizing Vector Index...")
-        engine_manager.build_vector_index()
+    print("\nPhase 3: Optimizing Vector Index...")
+    engine_manager.optimize_vector_index()
 
     print(f"\nTotal {new_files} new indexed files.")
 

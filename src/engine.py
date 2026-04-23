@@ -61,14 +61,33 @@ class EngineManager:
                     )
                 """)
 
-    def build_vector_index(self, lists: int = 100):
+    def optimize_vector_index(self):
         with self._get_connection() as conn:
             with conn.cursor() as cur:
+                # Calculate optimal number of lists for ivfflat
+                cur.execute("SELECT COUNT(*) FROM document_vec_chunks")
+                row_count = cur.fetchone()[0]
+
+                if row_count < 1_000:
+                    print(f"Skipping vector index build: only {row_count} chunks.")
+                    return
+
+                # Formula ref: https://github.com/pgvector/pgvector#ivfflat
+                if row_count < 1_000_000:
+                    centroids = max(10, int(row_count / 1_000))
+                else:
+                    import math
+                    centroids = int(math.sqrt(row_count))
+
+                # Boost maintenance_work_mem for faster index creation
+                cur.execute("SET maintenance_work_mem = '256MB'")
+                cur.execute("DROP INDEX IF EXISTS idx_vec_vector")
+                print(f"Building IVFFlat: {centroids} centroids and {row_count} rows...")
                 cur.execute(
                     f"""
-                    CREATE INDEX IF NOT EXISTS idx_vec_vector
+                    CREATE INDEX idx_vec_vector
                     ON document_vec_chunks USING ivfflat (vector halfvec_cosine_ops)
-                    WITH (lists = {lists})
+                    WITH (lists = {centroids})
                     """
                 )
 
