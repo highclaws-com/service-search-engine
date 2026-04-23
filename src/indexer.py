@@ -69,20 +69,17 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
 
     # Hash still needs abs_filepath to read file contents
     hash = get_search_subject_hash(tags_line, abs_filepath)
-    fulltext = parse_result["text"].strip()
-
-    # Check if hash already exists in Postgres (via StateManager's index)
-    is_duplicate = bool(state_manager.get_paths_by_hash(hash))
 
     # Update Postgres state tracking with virtual_path
     state_manager.upsert_file_state(virtual_path, hash, mtime, scan_start_time)
 
-    if not is_duplicate:
-        # Save info as a dict with the virtual path
+    # Check if hash already exists in Postgres (via StateManager's index)
+    if not bool(state_manager.get_paths_by_hash(hash)):
+        fulltext = parse_result["text"].strip()
         info = dict(filepath=virtual_path)
         return (
             # for fulltext search
-            dict(hash=hash, text=tags_line + "\n\n" + fulltext, tags=tags, info=info, mtime=mtime),
+            dict(hash=hash, text=fulltext, tags=tags, info=info, mtime=mtime),
             # for vector search
             dict(hash=hash, text=fulltext, tags=tags, info=info, mtime=mtime),
         )
