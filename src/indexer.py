@@ -71,10 +71,11 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
     hash = get_search_subject_hash(tags_line, abs_filepath)
 
     # Update Postgres state tracking with virtual_path
+    pre_existing = bool(state_manager.get_paths_by_hash(hash))
     state_manager.upsert_file_state(virtual_path, hash, mtime, scan_start_time)
 
     # Check if hash already exists in Postgres (via StateManager's index)
-    if not bool(state_manager.get_paths_by_hash(hash)):
+    if not pre_existing:
         fulltext = parse_result["text"].strip()
         info = dict(filepath=virtual_path)
         return (
@@ -90,7 +91,7 @@ def index_directory(
     target_dir: str,
     db_conn_info: str,
     fast_buffer_update_cycles: int = 1000,
-    slow_buffer_update_cycles: int = 1000,
+    slow_buffer_update_cycles: int = 100,
     stop_dirs=["/.git/", "/node_modules/", "/__pycache__/"],
 ):
     target_dir = os.path.abspath(target_dir)
