@@ -39,9 +39,19 @@ class StateManager:
                         tags TEXT[]
                     )
                 """)
+                # Lookup all paths sharing the same content hash.
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_hash ON file_state (hash)")
+                # Find stale paths during full cleanup scans.
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_last_seen ON file_state (last_seen)"
+                )
+                # Check whether a stale hash is still referenced by any live path.
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_hash_last_seen ON file_state (hash, last_seen)"
+                )
+                # Find stale paths within scoped cleanup scans.
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_last_seen_path ON file_state (last_seen, path)"
                 )
 
     def get_file_state(self, path: str) -> Optional[dict]:
@@ -174,29 +184,48 @@ class StateManager:
                     (path, hash, mtime, last_seen),
                 )
 
-    def iter_orphaned_hashes(self, scan_start_time: int, batch_size: int = 1000):
+    def iter_orphaned_hashes(self, scan_start_time: int, batch_size: int = 1000, path_prefix: Optional[str] = None):
         """
         Using a generator prevents loading massive lists of hashes into memory at once.
         """
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT DISTINCT hash FROM file_state
-                    WHERE hash IN (SELECT hash FROM file_state WHERE last_seen < %s)
-                    AND hash NOT IN (SELECT hash FROM file_state WHERE last_seen >= %s)
-                """,
-                    (scan_start_time, scan_start_time),
-                )
+                # Delete hashes where at least one old path referenced the hash,
+                # and no current path still references it.
+                query = """
+                    SELECT DISTINCT stale.hash FROM file_state stale
+                    WHERE stale.last_seen < %s
+                    {path_clause}
+                    AND NOT EXISTS (
+                        SELECT 1 FROM file_state live
+                        WHERE live.hash = stale.hash
+                        AND live.last_seen >= %s
+                    )
+                """
+                params = [scan_start_time, scan_start_time]
+                path_clause = ""
+                if path_prefix:
+                    path_like = path_prefix + "/%"
+                    path_clause = "AND stale.path LIKE %s"
+                    params.insert(1, path_like)
+
+                cur.execute(query.format(path_clause=path_clause), params)
                 while True:
                     rows = cur.fetchmany(batch_size)
                     if not rows:
                         break
                     yield [row[0] for row in rows]
 
-    def remove_ghost_paths(self, scan_start_time: int):
+    def remove_ghost_paths(self, scan_start_time: int, path_prefix: Optional[str] = None):
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM file_state WHERE last_seen < %s", (scan_start_time,)
-                )
+                if path_prefix:
+                    path_like = path_prefix + "/%"
+                    cur.execute(
+                        "DELETE FROM file_state WHERE last_seen < %s AND path LIKE %s",
+                        (scan_start_time, path_like),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM file_state WHERE last_seen < %s", (scan_start_time,)
+                    )

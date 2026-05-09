@@ -90,6 +90,7 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
 def index_directory(
     target_dir: str,
     db_conn_info: str,
+    virtual_prefix: str = "",
     fast_buffer_update_cycles: int = 1000,
     slow_buffer_update_cycles: int = 100,
     stop_dirs=["/.git/", "/node_modules/", "/__pycache__/"],
@@ -115,6 +116,8 @@ def index_directory(
             virtual_path = abs_filepath[len(target_dir):]
             if not virtual_path.startswith("/"):
                 virtual_path = "/" + virtual_path
+            if virtual_prefix:
+                virtual_path = virtual_prefix + virtual_path
 
             in_stop_dir = False
             for stop_dir in stop_dirs:
@@ -165,7 +168,7 @@ def index_directory(
 
     print("\nPhase 2: Cleanup...")
     deleted_hash_count = 0
-    for batch in state_manager.iter_orphaned_hashes(scan_start_time):
+    for batch in state_manager.iter_orphaned_hashes(scan_start_time, path_prefix=virtual_prefix or None):
         engine_manager.delete_by_hashes(batch)
         deleted_hash_count += len(batch)
 
@@ -175,7 +178,7 @@ def index_directory(
         )
 
     # Prune ghost paths from Postgres state
-    state_manager.remove_ghost_paths(scan_start_time)
+    state_manager.remove_ghost_paths(scan_start_time, path_prefix=virtual_prefix or None)
 
     print("\nPhase 3: Optimizing Vector Index...")
     engine_manager.optimize_vector_index()

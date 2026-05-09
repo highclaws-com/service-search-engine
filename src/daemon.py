@@ -1,9 +1,10 @@
 import os
 import threading
+import re
 from typing import List, Optional, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Path
 from pydantic import BaseModel, Field, validator
 import uvicorn
 
@@ -21,6 +22,7 @@ indexing_lock = threading.Lock()
 DB_CONN_INFO = os.environ["DB_CONN_INFO"]
 FTS_URL = os.environ["FTS_URL"]
 DATA_DIR = os.environ["DATA_DIR"]
+VALID_NAME_REGEX = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
 @asynccontextmanager
@@ -138,10 +140,10 @@ def search_hybrid(q: HybridSearchQuery):
     return {"results": results}
 
 
-def run_index_task(target_dir: str, db_conn: str):
+def run_index_task(target_dir: str, db_conn: str, virtual_prefix: str = ""):
     global is_indexing
     try:
-        index_directory(target_dir, db_conn)
+        index_directory(target_dir, db_conn, virtual_prefix=virtual_prefix)
     except Exception as e:
         print(f"Indexing failed: {e}")
     finally:
@@ -150,9 +152,21 @@ def run_index_task(target_dir: str, db_conn: str):
         print("Indexing task completed.")
 
 
-@app.post("/api/v1/index_all")
-def trigger_index(background_tasks: BackgroundTasks):
+def start_index(background_tasks: BackgroundTasks, worktree: Optional[str] = None):
     global is_indexing
+
+    if worktree:
+        target_dir = os.path.join(DATA_DIR, worktree)
+        virtual_prefix = f"/{worktree}"
+        data_root = os.path.realpath(DATA_DIR)
+        target_root = os.path.realpath(target_dir)
+        if target_root != data_root and not target_root.startswith(data_root.rstrip(os.sep) + os.sep):
+            raise HTTPException(status_code=400, detail="Worktree must stay inside DATA_DIR")
+        if not os.path.isdir(target_dir):
+            raise HTTPException(status_code=400, detail="Worktree does not exist or is not a directory")
+    else:
+        target_dir = DATA_DIR
+        virtual_prefix = ""
 
     with indexing_lock:
         if is_indexing:
@@ -163,13 +177,26 @@ def trigger_index(background_tasks: BackgroundTasks):
             }
         is_indexing = True
 
-    print(f"Starting background indexing task for {DATA_DIR}")
-    background_tasks.add_task(run_index_task, DATA_DIR, DB_CONN_INFO)
+    print(f"Starting background indexing task for {target_dir}")
+    background_tasks.add_task(run_index_task, target_dir, DB_CONN_INFO, virtual_prefix)
 
     return {
         "status": "ok",
         "message": "Background indexing started",
     }
+
+
+@app.post("/api/v1/index")
+def trigger_full_index(background_tasks: BackgroundTasks):
+    return start_index(background_tasks)
+
+
+@app.post("/api/v1/index/{worktree}")
+def trigger_scoped_index(
+    background_tasks: BackgroundTasks,
+    worktree: str = Path(min_length=1, max_length=100, pattern=VALID_NAME_REGEX.pattern),
+):
+    return start_index(background_tasks, worktree=worktree)
 
 
 class PathsRequest(BaseModel):
