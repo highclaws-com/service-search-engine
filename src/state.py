@@ -30,7 +30,8 @@ class StateManager:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS indexed_state (
                         hash TEXT PRIMARY KEY,
-                        indexed_time TIMESTAMPTZ NOT NULL
+                        indexed_time TIMESTAMPTZ NOT NULL,
+                        filebody_indexed BOOLEAN NOT NULL DEFAULT FALSE
                     )
                 """)
                 cur.execute("""
@@ -95,7 +96,7 @@ class StateManager:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT p.path, pt.tags, i.indexed_time
+                    SELECT p.path, pt.tags, i.indexed_time, i.filebody_indexed
                     FROM UNNEST(%s::text[]) AS p(path)
                     LEFT JOIN path_tags pt ON p.path = pt.path
                     LEFT JOIN file_state fs ON p.path = fs.path
@@ -108,6 +109,7 @@ class StateManager:
                     row[0]: {
                         "tags": row[1] or [],
                         "indexed_time": row[2],
+                        "filebody_indexed": row[3] or False,
                     }
                     for row in cur.fetchall()
                 }
@@ -143,21 +145,25 @@ class StateManager:
                     "UPDATE file_state SET last_seen = %s WHERE path = %s", data
                 )
 
-    def record_indexed_time(self, hashes: List[str]):
-        """Batch updates the indexed_time timestamp."""
-        if not hashes:
+    def record_indexed_time(self, indexed_records: List[tuple[str, bool]]):
+        """Batch updates indexed_time and file body indexing state."""
+        if not indexed_records:
             return
 
         indexed_time = datetime.datetime.now(datetime.timezone.utc)
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                data = [(h, indexed_time) for h in hashes]
+                data = [
+                    (hash, indexed_time, filebody_indexed)
+                    for hash, filebody_indexed in indexed_records
+                ]
                 cur.executemany(
                     """
-                    INSERT INTO indexed_state (hash, indexed_time)
-                    VALUES (%s, %s)
+                    INSERT INTO indexed_state (hash, indexed_time, filebody_indexed)
+                    VALUES (%s, %s, %s)
                     ON CONFLICT (hash) DO UPDATE SET
-                        indexed_time = EXCLUDED.indexed_time
+                        indexed_time = EXCLUDED.indexed_time,
+                        filebody_indexed = EXCLUDED.filebody_indexed
                     """,
                     data
                 )

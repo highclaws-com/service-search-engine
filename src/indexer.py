@@ -151,8 +151,11 @@ def index_directory(
                         [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
                     )
 
-                    indexed_hashes = [fts_doc["hash"] for fts_doc, _ in slow_buffer]
-                    state_manager.record_indexed_time(indexed_hashes)
+                    indexed_records = [
+                        (fts_doc["hash"], bool(vec_doc["text"]))
+                        for fts_doc, vec_doc in slow_buffer
+                    ]
+                    state_manager.record_indexed_time(indexed_records)
 
                     new_files += len(slow_buffer)
                     slow_buffer.clear()
@@ -166,8 +169,11 @@ def index_directory(
             [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
         )
 
-        indexed_hashes = [fts_doc["hash"] for fts_doc, _ in slow_buffer]
-        state_manager.record_indexed_time(indexed_hashes)
+        indexed_records = [
+            (fts_doc["hash"], bool(vec_doc["text"]))
+            for fts_doc, vec_doc in slow_buffer
+        ]
+        state_manager.record_indexed_time(indexed_records)
 
         new_files += len(slow_buffer)
         slow_buffer.clear()
