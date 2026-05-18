@@ -65,41 +65,46 @@ def is_text_file(filepath):
         return False
 
 
-def parse_file(filepath, dry_run=False):
+def probe_file(filepath):
+    """
+    Returns metadata dict (filename, ext) for a valid file, or None.
+    """
+    if not os.path.exists(filepath) or not os.path.isfile(filepath):
+        return None
+    filename = os.path.basename(filepath)
+    _, ext = os.path.splitext(filename)
+    return dict(filename=filename, ext=ext.lower())
+
+
+def parse_file(filepath):
     """
     Parses a file and extracts its text.
     Refuses to handle files larger than 64 MiB.
     """
-    if not os.path.exists(filepath) or not os.path.isfile(filepath):
+    result = probe_file(filepath)
+    if result is None:
         return None
 
-    # Check file size limit
+    result["text"] = None
+
     file_size = os.path.getsize(filepath)
     if file_size > MAX_FILE_SIZE_BYTES:
-        return None
+        return result
 
-    filename = os.path.basename(filepath)
-    _, ext = os.path.splitext(filename)
-    result = dict(
-        filename=filename,
-        ext=ext.lower(),
-        text=None
-    )
-
-    if not dry_run:
-        # Pass 1: Try dictionary-based parser mapping
+    # Pass 1: Try dictionary-based parser mapping
+    parser_fn = PARSERS.get(result["ext"])
+    if parser_fn is not None:
         try:
-            parser_fn = PARSERS.get(ext)
             result["text"] = parser_fn(filepath)
         except Exception:
             pass
 
-        # Pass 2: Fallback to text file detector
-        if result["text"] is None and is_text_file(filepath):
-            try:
-                result["text"] = _parse_txt(filepath)
-            except Exception:
-                pass
+    # Pass 2: Fallback to text file detector
+    if result["text"] is None and is_text_file(filepath):
+        try:
+            result["text"] = _parse_txt(filepath)
+        except Exception:
+            pass
 
     return result
 

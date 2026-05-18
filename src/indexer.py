@@ -3,7 +3,7 @@ import time
 import argparse
 import hashlib
 
-from ext_parser import parse_file
+from ext_parser import parse_file, probe_file
 from engine import EngineManager
 from state import StateManager
 
@@ -36,8 +36,8 @@ def get_search_subject_hash(meta_data: str, filepath: str) -> str:
 
 
 def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
-    parse_result = parse_file(abs_filepath, dry_run=True)
-    if parse_result is None:
+    probe_result = probe_file(abs_filepath)
+    if probe_result is None:
         return False
 
     try:
@@ -50,11 +50,11 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
     # Check state with virtual_path
     state = state_manager.get_file_state(virtual_path)
     if state and state["mtime"] == mtime:
-        # Returning None indicates the file hasn't changed (goes to fast_buffer)
+        # the file hasn't changed (will be pushed to the fast_buffer)
         return None
 
     parse_result = parse_file(abs_filepath)
-    if parse_result is None or parse_result["text"] is None:
+    if parse_result is None:
         return False
 
     # Lookup up-to-date tags from state DB using virtual_path
@@ -76,13 +76,17 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
 
     # Check if hash already exists in Postgres (via StateManager's index)
     if not pre_existing:
-        fulltext = parse_result["text"].strip()
+        parsed_text = parse_result["text"]
+        body = parsed_text.strip() if parsed_text else ""
+        filename = parse_result["filename"]
+        fts_text = filename if not body else f"{filename}\n\n{body}"
+        vec_text = body
         info = dict(filepath=virtual_path)
         return (
-            # for fulltext search
-            dict(hash=hash, text=fulltext, tags=tags, info=info, mtime=mtime),
-            # for vector search
-            dict(hash=hash, text=fulltext, tags=tags, info=info, mtime=mtime),
+            # for fulltext search: filename head + parsed content
+            dict(hash=hash, text=fts_text, tags=tags, info=info, mtime=mtime),
+            # for vector search: parsed content only
+            dict(hash=hash, text=vec_text, tags=tags, info=info, mtime=mtime),
         )
     return False
 
@@ -144,7 +148,7 @@ def index_directory(
                         list(map(lambda x: x[0], slow_buffer))
                     )
                     engine_manager.insert_semantic_docs(
-                        list(map(lambda x: x[1], slow_buffer))
+                        [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
                     )
 
                     indexed_hashes = [fts_doc["hash"] for fts_doc, _ in slow_buffer]
@@ -158,7 +162,9 @@ def index_directory(
         state_manager.update_last_seen(fast_buffer, scan_start_time)
     if slow_buffer:
         engine_manager.insert_keywords_docs(list(map(lambda x: x[0], slow_buffer)))
-        engine_manager.insert_semantic_docs(list(map(lambda x: x[1], slow_buffer)))
+        engine_manager.insert_semantic_docs(
+            [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
+        )
 
         indexed_hashes = [fts_doc["hash"] for fts_doc, _ in slow_buffer]
         state_manager.record_indexed_time(indexed_hashes)
