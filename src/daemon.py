@@ -215,6 +215,17 @@ class UpdateTagsRequest(BaseModel):
         v = os.path.normpath(v)
         return v
 
+    @validator("path_tags", each_item=True)
+    def validate_path_tag(cls, v):
+        tag_name = v.strip().removeprefix("[").removesuffix("]")
+        if not tag_name:
+            raise ValueError("Tag cannot be empty")
+        if len(tag_name) > 5:
+            raise ValueError("Tag must be at most 5 characters")
+        if not all(ch == "-" or ch.isalnum() for ch in tag_name):
+            raise ValueError("Tag may only contain Unicode letters, numbers, and dashes")
+        return f"[{tag_name}]"
+
 
 @app.post("/api/v1/tags/lookup")
 def lookup_tags(req: PathsRequest):
