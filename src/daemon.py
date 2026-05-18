@@ -220,10 +220,10 @@ class UpdateTagsRequest(BaseModel):
         tag_name = v.strip().removeprefix("[").removesuffix("]")
         if not tag_name:
             raise ValueError("Tag cannot be empty")
-        if len(tag_name) > 5:
-            raise ValueError("Tag must be at most 5 characters")
-        if not all(ch == "-" or ch.isalnum() for ch in tag_name):
-            raise ValueError("Tag may only contain Unicode letters, numbers, and dashes")
+        if len(tag_name) > 12:
+            raise ValueError("Tag must be at most 12 characters")
+        if not re.fullmatch(r"[a-z0-9-]+", tag_name):
+            raise ValueError("Tag may only contain lowercase letters, numbers, and dashes")
         return f"[{tag_name}]"
 
 
