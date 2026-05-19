@@ -228,7 +228,7 @@ class EngineManager:
 
     def delete_by_hashes(self, hashes: List[str], batch_size: int = 128):
         if not hashes:
-            return
+            return 0
 
         # 1. Prune Postgres
         with self._get_connection() as conn:
@@ -246,9 +246,27 @@ class EngineManager:
 
         # 2. Prune Tantivy FTS via Daemon
         try:
-            requests.post(f"{self.fts_url}/delete", json={"hashes": hashes}, timeout=30)
+            resp = requests.post(
+                f"{self.fts_url}/delete",
+                json={"hashes": hashes},
+                timeout=30,
+            )
+            resp.raise_for_status()
         except requests.RequestException as e:
             print(f"Warning: Failed to delete from FTS daemon: {e}")
+            return 0
+
+        # 3. Drop indexed markers only after Tantivy deletion succeeds so failed
+        # FTS cleanups can be retried by the next index run.
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                for i in range(0, len(hashes), batch_size):
+                    batch = hashes[i : i + batch_size]
+                    cur.execute(
+                        "DELETE FROM indexed_state WHERE hash = ANY(%s)",
+                        (batch,),
+                    )
+        return len(hashes)
 
     def _enrich_with_state(self, results: List[Dict[str, Any]], path_prefix: Optional[str] = None):
         if not results:

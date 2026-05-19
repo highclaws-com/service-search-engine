@@ -190,30 +190,37 @@ class StateManager:
                     (path, hash, mtime, last_seen),
                 )
 
-    def iter_orphaned_hashes(self, scan_start_time: int, batch_size: int = 1000, path_prefix: Optional[str] = None):
+    def iter_orphaned_indexed_hashes(
+        self,
+        scan_start_time: int,
+        batch_size: int = 1000,
+        path_prefix: Optional[str] = None,
+    ):
         """
-        Using a generator prevents loading massive lists of hashes into memory at once.
+        Yields indexed hashes that no current path references.
+
+        During scoped scans, paths outside the scanned prefix remain live even if their
+        last_seen is older than this scan.
         """
         with self._get_connection() as conn:
             with conn.cursor() as cur:
-                # Delete hashes where at least one old path referenced the hash,
-                # and no current path still references it.
                 query = """
-                    SELECT DISTINCT stale.hash FROM file_state stale
-                    WHERE stale.last_seen < %s
-                    {path_clause}
-                    AND NOT EXISTS (
-                        SELECT 1 FROM file_state live
-                        WHERE live.hash = stale.hash
-                        AND live.last_seen >= %s
+                    SELECT i.hash FROM indexed_state i
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM file_state fs
+                        WHERE fs.hash = i.hash
+                        AND (
+                            fs.last_seen >= %s
+                            {path_clause}
+                        )
                     )
                 """
-                params = [scan_start_time, scan_start_time]
+                params = [scan_start_time]
                 path_clause = ""
                 if path_prefix:
                     path_like = path_prefix + "/%"
-                    path_clause = "AND stale.path LIKE %s"
-                    params.insert(1, path_like)
+                    path_clause = "OR fs.path NOT LIKE %s"
+                    params.append(path_like)
 
                 cur.execute(query.format(path_clause=path_clause), params)
                 while True:

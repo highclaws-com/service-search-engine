@@ -180,9 +180,11 @@ def index_directory(
 
     print("\nPhase 2: Cleanup...")
     deleted_hash_count = 0
-    for batch in state_manager.iter_orphaned_hashes(scan_start_time, path_prefix=virtual_prefix or None):
-        engine_manager.delete_by_hashes(batch)
-        deleted_hash_count += len(batch)
+    for batch in state_manager.iter_orphaned_indexed_hashes(
+        scan_start_time,
+        path_prefix=virtual_prefix or None,
+    ):
+        deleted_hash_count += engine_manager.delete_by_hashes(batch)
 
     if deleted_hash_count > 0:
         print(
