@@ -2,6 +2,7 @@ import os
 import time
 import argparse
 import hashlib
+import re
 
 from ext_parser import parse_file, probe_file
 from engine import EngineManager
@@ -33,6 +34,13 @@ def get_search_subject_hash(meta_data: str, filepath: str) -> str:
         while chunk := f.read(8192):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def augment_head(filename: str) -> str:
+    filename_keywords = re.sub(r"[_\-.]+", " ", filename).strip()
+    if filename_keywords == filename:
+        return filename
+    return f"{filename}\n{filename_keywords}"
 
 
 def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
@@ -79,7 +87,8 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
         parsed_text = parse_result["text"]
         body = parsed_text.strip() if parsed_text else ""
         filename = parse_result["filename"]
-        fts_text = filename if not body else f"{filename}\n\n{body}"
+        head = augment_head(filename)
+        fts_text = head if not body else f"{head}\n\n{body}"
         vec_text = body
         info = dict(filepath=virtual_path)
         return (
