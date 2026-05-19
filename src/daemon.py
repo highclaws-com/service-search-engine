@@ -4,7 +4,7 @@ import re
 from typing import List, Optional, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Path
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Path, Query
 from pydantic import BaseModel, Field, validator
 import uvicorn
 
@@ -199,10 +199,6 @@ def trigger_scoped_index(
     return start_index(background_tasks, worktree=worktree)
 
 
-class PathsRequest(BaseModel):
-    paths: List[str] = Field(max_length=100)
-
-
 class UpdateTagsRequest(BaseModel):
     path: str
     path_tags: List[str] = Field(max_length=3)
@@ -227,14 +223,16 @@ class UpdateTagsRequest(BaseModel):
         return f"[{tag_name}]"
 
 
-@app.post("/api/v1/tags/lookup")
-def lookup_tags(req: PathsRequest):
+@app.get("/api/v1/tags")
+def lookup_tags(paths: List[str] = Query(default=[])):
     if state_mgr is None:
         raise HTTPException(status_code=503, detail="State manager not initialized")
-    return {"path_tags": state_mgr.get_path_tags_batched(req.paths)}
+    if len(paths) > 100:
+        raise HTTPException(status_code=422, detail="At most 100 paths can be queried")
+    return {"path_tags": state_mgr.get_path_tags_batched(paths)}
 
 
-@app.post("/api/v1/tags/update")
+@app.put("/api/v1/tags")
 def update_tags(req: UpdateTagsRequest):
     if state_mgr is None:
         raise HTTPException(status_code=503, detail="State manager not initialized")
