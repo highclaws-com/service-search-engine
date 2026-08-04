@@ -22,7 +22,9 @@ indexing_lock = threading.Lock()
 DB_CONN_INFO = os.environ["DB_CONN_INFO"]
 FTS_URL = os.environ["FTS_URL"]
 DATA_DIR = os.environ["DATA_DIR"]
-VALID_NAME_REGEX = re.compile(r"^[a-zA-Z0-9_-]+$")
+# Keep this aligned with sandbox_mgr's disk-name validation. Python/Pydantic
+# treat \w as Unicode-aware, so localized tutorial disk names are valid too.
+VALID_WORKTREE_NAME_REGEX = re.compile(r"^[\w -]+$")
 
 
 @asynccontextmanager
@@ -194,7 +196,11 @@ def trigger_full_index(background_tasks: BackgroundTasks):
 @app.post("/api/v1/index/{worktree}")
 def trigger_scoped_index(
     background_tasks: BackgroundTasks,
-    worktree: str = Path(min_length=1, max_length=100, pattern=VALID_NAME_REGEX.pattern),
+    worktree: str = Path(
+        min_length=1,
+        max_length=100,
+        pattern=VALID_WORKTREE_NAME_REGEX.pattern,
+    ),
 ):
     return start_index(background_tasks, worktree=worktree)
 
