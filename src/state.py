@@ -242,3 +242,22 @@ class StateManager:
                     cur.execute(
                         "DELETE FROM file_state WHERE last_seen < %s", (scan_start_time,)
                     )
+
+    def get_stats(self) -> dict:
+        """Returns the total number of files and how many are successfully indexed."""
+        with self._get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM file_state")
+                scanned_files = cur.fetchone()[0]
+
+                cur.execute('''
+                    SELECT COUNT(*) FROM file_state f
+                    JOIN indexed_state i ON f.hash = i.hash
+                    WHERE i.filebody_indexed = TRUE
+                ''')
+                indexed_files = cur.fetchone()[0]
+
+                return {
+                    "scanned_files": scanned_files,
+                    "indexed_files": indexed_files
+                }

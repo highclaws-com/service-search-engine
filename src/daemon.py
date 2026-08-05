@@ -172,20 +172,13 @@ def start_index(background_tasks: BackgroundTasks, worktree: Optional[str] = Non
 
     with indexing_lock:
         if is_indexing:
-            indexer_progress = get_indexer_progress()
-            return {
-                "status": "indexing",
-                "progress": indexer_progress,
-            }
+            return get_status()
         is_indexing = True
 
     print(f"Starting background indexing task for {target_dir}")
     background_tasks.add_task(run_index_task, target_dir, DB_CONN_INFO, virtual_prefix)
 
-    return {
-        "status": "ok",
-        "message": "Background indexing started",
-    }
+    return get_status()
 
 
 @app.post("/api/v1/index")
@@ -254,7 +247,19 @@ def update_tags(req: UpdateTagsRequest):
 
 @app.get("/api/v1/status")
 def get_status():
-    return {"is_indexing": is_indexing, "engine_ready": engine is not None}
+    status = {
+        "is_indexing": is_indexing,
+        "engine_ready": engine is not None,
+        "indexer_progress": get_indexer_progress() if is_indexing else None,
+        "scanned_files": 0,
+        "indexed_files": 0
+    }
+    if state_mgr is not None:
+        try:
+            status.update(state_mgr.get_stats())
+        except Exception as e:
+            status["errmsg"] = str(e)
+    return status
 
 
 if __name__ == "__main__":
