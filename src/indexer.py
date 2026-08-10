@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import re
 import psycopg
+from collections import deque
 
 from ext_parser import parse_file, probe_file
 from engine import EngineManager
@@ -127,6 +128,41 @@ def flush_index_buffer(buffer, engine_manager, state_manager):
     return indexed_count
 
 
+def bfs_files(target_dir, virtual_prefix, stop_dirs):
+    target_dir = os.path.abspath(target_dir)
+    queue = deque([target_dir])
+    while queue:
+        root = queue.popleft()
+        try:
+            with os.scandir(root) as it:
+                sub_dirs = []
+                for entry in it:
+                    abs_filepath = os.path.abspath(entry.path)
+
+                    in_stop_dir = any(stop_dir in abs_filepath for stop_dir in stop_dirs)
+                    if in_stop_dir:
+                        continue
+
+                    if entry.is_dir(follow_symlinks=False):
+                        sub_dirs.append(entry.path)
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+
+                    # Create a consistent virtual path (e.g. /doc1.md)
+                    virtual_path = abs_filepath[len(target_dir):]
+                    if not virtual_path.startswith("/"):
+                        virtual_path = "/" + virtual_path
+                    if virtual_prefix:
+                        virtual_path = virtual_prefix + virtual_path
+
+                    yield abs_filepath, virtual_path
+
+                queue.extend(sub_dirs)
+        except OSError:
+            continue
+
+
 def index_directory(
     target_dir: str,
     db_conn_info: str,
@@ -147,42 +183,24 @@ def index_directory(
 
     print(f"\nPhase 1: Meta-Scan and Indexing ...")
     new_files = 0
-    for root, _, files in os.walk(target_dir):
-        for filename in files:
-            filepath = os.path.join(root, filename)
-            abs_filepath = os.path.abspath(filepath)
+    for abs_filepath, virtual_path in bfs_files(target_dir, virtual_prefix, stop_dirs):
 
-            # Create a consistent virtual path (e.g. /doc1.md)
-            virtual_path = abs_filepath[len(target_dir):]
-            if not virtual_path.startswith("/"):
-                virtual_path = "/" + virtual_path
-            if virtual_prefix:
-                virtual_path = virtual_prefix + virtual_path
+        to_be_indexed = meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time)
 
-            in_stop_dir = False
-            for stop_dir in stop_dirs:
-                if stop_dir in abs_filepath:
-                    in_stop_dir = True
-                    break
-            if in_stop_dir:
-                continue
-
-            to_be_indexed = meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time)
-
-            if to_be_indexed is False:
-                continue
-            elif to_be_indexed is None:
-                fast_buffer.append(virtual_path)
-                if len(fast_buffer) >= fast_buffer_update_cycles:
-                    state_manager.update_last_seen(fast_buffer, scan_start_time)
-                    fast_buffer.clear()
-            else:
-                print(f"[added to index queue] {virtual_path}", flush=True)
-                slow_buffer.append(to_be_indexed)
-                if len(slow_buffer) >= slow_buffer_update_cycles:
-                    new_files += flush_index_buffer(
-                        slow_buffer, engine_manager, state_manager
-                    )
+        if to_be_indexed is False:
+            continue
+        elif to_be_indexed is None:
+            fast_buffer.append(virtual_path)
+            if len(fast_buffer) >= fast_buffer_update_cycles:
+                state_manager.update_last_seen(fast_buffer, scan_start_time)
+                fast_buffer.clear()
+        else:
+            print(f"[added to index queue] {virtual_path}", flush=True)
+            slow_buffer.append(to_be_indexed)
+            if len(slow_buffer) >= slow_buffer_update_cycles:
+                new_files += flush_index_buffer(
+                    slow_buffer, engine_manager, state_manager
+                )
 
     # Flush remaining updates
     if fast_buffer:
