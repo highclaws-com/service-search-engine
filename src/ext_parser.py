@@ -43,7 +43,7 @@ PARSERS = {
 }
 
 
-def is_text_file(filepath):
+def _is_text_file(filepath):
     """
     Fallback text file type detector.
     Checks mimetypes and uses a heuristic to check for null bytes.
@@ -52,7 +52,9 @@ def is_text_file(filepath):
     if mime_type and mime_type.startswith("text/"):
         return True
 
-    # Heuristic: read first 1024 bytes and check for null bytes
+    # Probe the first 1 KiB to reject obvious binary files before paying the
+    # parsing cost. parse_file skips bodies larger than MAX_FILE_SIZE_BYTES
+    # (64 MiB), so the indexer's later full-body NUL scan stays bounded.
     try:
         with open(filepath, "rb") as f:
             chunk = f.read(1024)
@@ -88,6 +90,8 @@ def parse_file(filepath):
     result["text"] = None
 
     file_size = os.path.getsize(filepath)
+    # Skip oversized bodies so parsing and downstream full-body checks stay bounded;
+    # the file can still be indexed by filename and other metadata.
     if file_size > MAX_FILE_SIZE_BYTES:
         return result
 
@@ -100,7 +104,7 @@ def parse_file(filepath):
             pass
 
     # Pass 2: Fallback to text file detector
-    if result["text"] is None and is_text_file(filepath):
+    if result["text"] is None and _is_text_file(filepath):
         try:
             result["text"] = _parse_txt(filepath)
         except Exception:
@@ -120,7 +124,7 @@ if __name__ == "__main__":
     out_dir = "test"
     os.makedirs(out_dir, exist_ok=True)
 
-    def process_single_file(filepath):
+    def _process_single_file(filepath):
         filename = os.path.basename(filepath)
         print(f"Parsing: {filename} ...")
         result = parse_file(filepath)
@@ -139,7 +143,7 @@ if __name__ == "__main__":
         target_dir = args.directory
         for filename in os.listdir(target_dir):
             filepath = os.path.join(target_dir, filename)
-            process_single_file(filepath)
+            _process_single_file(filepath)
 
     elif args.file:
-        process_single_file(args.file)
+        _process_single_file(args.file)

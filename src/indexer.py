@@ -3,6 +3,7 @@ import time
 import argparse
 import hashlib
 import re
+import psycopg
 
 from ext_parser import parse_file, probe_file
 from engine import EngineManager
@@ -85,6 +86,10 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
     # Check if hash already exists in Postgres (via StateManager's index)
     if not pre_existing:
         parsed_text = parse_result["text"]
+        # Reject NUL-containing text before it can invalidate the whole batch.
+        # Oversized bodies are omitted, bounding this scan to 64 MiB.
+        if parsed_text and "\x00" in parsed_text:
+            return False
         body = parsed_text.strip() if parsed_text else ""
         filename = parse_result["filename"]
         head = augment_head(filename)
@@ -98,6 +103,28 @@ def meta_scan(state_manager, abs_filepath, virtual_path, scan_start_time):
             dict(hash=hash, text=vec_text, tags=tags, info=info, mtime=mtime),
         )
     return False
+
+
+def flush_index_buffer(buffer, engine_manager, state_manager):
+    try:
+        engine_manager.insert_semantic_docs(
+            [vec_doc for _, vec_doc in buffer if vec_doc["text"]]
+        )
+    except psycopg.DataError:
+        # PostgreSQL validates the batch; discard it on invalid text instead of
+        # complicating the normal batch path with per-document retries.
+        buffer.clear()
+        return 0
+
+    engine_manager.insert_keywords_docs([fts_doc for fts_doc, _ in buffer])
+    state_manager.record_indexed_time([
+        (fts_doc["hash"], bool(vec_doc["text"]))
+        for fts_doc, vec_doc in buffer
+    ])
+
+    indexed_count = len(buffer)
+    buffer.clear()
+    return indexed_count
 
 
 def index_directory(
@@ -153,39 +180,15 @@ def index_directory(
                 print(f"[added to index queue] {virtual_path}", flush=True)
                 slow_buffer.append(to_be_indexed)
                 if len(slow_buffer) >= slow_buffer_update_cycles:
-                    engine_manager.insert_keywords_docs(
-                        list(map(lambda x: x[0], slow_buffer))
+                    new_files += flush_index_buffer(
+                        slow_buffer, engine_manager, state_manager
                     )
-                    engine_manager.insert_semantic_docs(
-                        [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
-                    )
-
-                    indexed_records = [
-                        (fts_doc["hash"], bool(vec_doc["text"]))
-                        for fts_doc, vec_doc in slow_buffer
-                    ]
-                    state_manager.record_indexed_time(indexed_records)
-
-                    new_files += len(slow_buffer)
-                    slow_buffer.clear()
 
     # Flush remaining updates
     if fast_buffer:
         state_manager.update_last_seen(fast_buffer, scan_start_time)
     if slow_buffer:
-        engine_manager.insert_keywords_docs(list(map(lambda x: x[0], slow_buffer)))
-        engine_manager.insert_semantic_docs(
-            [vec_doc for _, vec_doc in slow_buffer if vec_doc["text"]]
-        )
-
-        indexed_records = [
-            (fts_doc["hash"], bool(vec_doc["text"]))
-            for fts_doc, vec_doc in slow_buffer
-        ]
-        state_manager.record_indexed_time(indexed_records)
-
-        new_files += len(slow_buffer)
-        slow_buffer.clear()
+        new_files += flush_index_buffer(slow_buffer, engine_manager, state_manager)
 
     print("\nPhase 2: Cleanup...")
     deleted_hash_count = 0

@@ -174,7 +174,10 @@ class EngineManager:
             return 0
 
         with self._get_connection() as conn:
-            with conn.cursor() as cur:
+            # The bounded parsed body is checked for NULs before batching, making
+            # rejection unlikely; accept the risk of rolling back the entire buffer
+            # to preserve batch indexing.
+            with conn.transaction(), conn.cursor() as cur:
                 cur.executemany(
                     """
                     INSERT INTO document_vec_chunks (hash, start_byte, end_byte, vector, tags)
