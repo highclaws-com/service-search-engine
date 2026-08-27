@@ -1,9 +1,15 @@
 from fastembed import TextEmbedding
 
+from emb_config import MODEL_CACHE_DIR, MODEL_NAME
+
 # Initialize the FastEmbed model globally so it's loaded once and reused.
 # FastEmbed is built for speed and runs on ONNX (NO PyTorch needed).
 # "sentence-transformers/all-MiniLM-L6-v2" outputs 384-dimensional vectors.
-_model = TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
+_model = TextEmbedding(
+    MODEL_NAME,
+    cache_dir=MODEL_CACHE_DIR,
+    local_files_only=True,
+)
 
 
 def emb_provider_api(provider, text):
