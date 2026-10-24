@@ -6,4 +6,6 @@ requests
 fastapi
 uvicorn
 pydantic
-fastembed
+onnxruntime
+tokenizers
+numpy

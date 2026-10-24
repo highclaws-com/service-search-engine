@@ -14,3 +14,12 @@ You can configure the test environment by exporting environment variables before
 ```bash
 TEST_ROOT=/path/to/my/local/data docker-compose -f docker-compose-test.yml up --build
 ```
+
+## Dependencies
+
+The image installs from the hashed `requirements.lock`. After editing `requirements.txt`, regenerate it:
+
+```bash
+uv pip compile requirements.txt --python-version 3.12 \
+  --python-platform x86_64-manylinux_2_28 --generate-hashes -o requirements.lock
+```

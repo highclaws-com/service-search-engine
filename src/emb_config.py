@@ -1,2 +1,2 @@
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
-MODEL_CACHE_DIR = "/opt/fastembed_cache"
+# ONNX export of ibm-granite/granite-embedding-97m-multilingual-r2, downloaded at image build.
+MODEL_DIR = "/opt/embedding_model"

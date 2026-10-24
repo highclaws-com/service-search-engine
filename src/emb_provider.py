@@ -1,30 +1,34 @@
-from fastembed import TextEmbedding
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
 
-from emb_config import MODEL_CACHE_DIR, MODEL_NAME
+from emb_config import MODEL_DIR
 
-# Initialize the FastEmbed model globally so it's loaded once and reused.
-# FastEmbed is built for speed and runs on ONNX (NO PyTorch needed).
-# "sentence-transformers/all-MiniLM-L6-v2" outputs 384-dimensional vectors.
-_model = TextEmbedding(
-    MODEL_NAME,
-    cache_dir=MODEL_CACHE_DIR,
-    local_files_only=True,
-)
+# Load the ONNX model and tokenizer globally so they are loaded once and reused.
+# "ibm-granite/granite-embedding-97m-multilingual-r2" outputs 384-dimensional vectors.
+_tokenizer = Tokenizer.from_file(f"{MODEL_DIR}/tokenizer.json")
+_session = ort.InferenceSession(f"{MODEL_DIR}/model.onnx")
 
 
 def emb_provider_api(provider, text):
     """
-    Generate an embedding vector for a given text chunk using FastEmbed locally.
+    Generate an embedding vector for a given text chunk using ONNX Runtime locally.
     Ignores the 'provider' configuration entirely since we are running locally.
 
     Returns:
-    - vector: A list of floats (384 dimensions for all-MiniLM-L6-v2).
-    - token_count: An estimated number of tokens (we default to 256 for this small model).
+    - vector: A list of floats (384 dimensions for granite-embedding-97m-multilingual-r2).
+    - token_count: The chunk size in tokens that callers should target (512).
     """
-    # model.embed returns a generator of numpy arrays, we convert the first to a python list
-    vector_gen = _model.embed([text])
-    vector = next(vector_gen).tolist()
+    encoding = _tokenizer.encode(text)
+    (hidden,) = _session.run(None, {
+        "input_ids": np.array([encoding.ids], dtype=np.int64),
+        "attention_mask": np.array([encoding.attention_mask], dtype=np.int64),
+    })
 
-    # 384 is the output dimension size of all-MiniLM-L6-v2
-    # 256 is the max sequence length typically supported by this model
-    return vector, 256
+    # The first token's vector (CLS pooling), L2-normalized.
+    pooled = hidden[0, 0]
+    vector = (pooled / np.linalg.norm(pooled)).tolist()
+
+    # 384 is the output dimension size of granite-embedding-97m-multilingual-r2
+    # 512 is the chunk size the model was evaluated with (it accepts up to 32,768)
+    return vector, 512
