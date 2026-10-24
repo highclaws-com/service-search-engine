@@ -1,5 +1,5 @@
 markitdown[pdf,docx,pptx,xlsx,xls]
-pymupdf4llm
+pymupdf4llm<2
 psycopg[binary]
 pgvector
 requests
