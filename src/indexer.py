@@ -13,6 +13,27 @@ from state import StateManager
 fast_buffer = []
 slow_buffer = []
 
+# Directories holding VCS data, dependencies, virtualenvs, caches and build
+# output: large, machine-generated and rarely useful as search results.
+DEFAULT_STOP_DIRS = [
+    "/.git/", "/.hg/", "/.svn/",
+    "/node_modules/", "/bower_components/", "/vendor/",
+    "/.venv/", "/venv/", "/site-packages/",
+    "/__pycache__/", "/.mypy_cache/", "/.pytest_cache/", "/.ruff_cache/", "/.tox/",
+    "/.next/", "/.nuxt/", "/.turbo/", "/.cache/",
+    "/dist/", "/build/", "/target/",
+]
+
+# Lockfiles and other generated files skipped by exact basename.
+STOP_FILENAMES = {
+    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+    "bun.lockb", "composer.lock", "Gemfile.lock", "Podfile.lock",
+    "pubspec.lock", "go.sum", ".DS_Store",
+}
+
+# Generated files skipped by suffix (matched against the lowercased basename).
+STOP_SUFFIXES = (".lock", ".min.js", ".min.css", ".map")
+
 
 def get_indexer_progress(limit: int = 10):
     index_buffer = []
@@ -148,6 +169,8 @@ def bfs_files(target_dir, virtual_prefix, stop_dirs):
                         continue
                     if not entry.is_file(follow_symlinks=False):
                         continue
+                    if entry.name in STOP_FILENAMES or entry.name.lower().endswith(STOP_SUFFIXES):
+                        continue
 
                     # Create a consistent virtual path (e.g. /doc1.md)
                     virtual_path = abs_filepath[len(target_dir):]
@@ -168,8 +191,10 @@ def index_directory(
     db_conn_info: str,
     virtual_prefix: str = "",
     fast_buffer_update_cycles: int = 1000,
-    slow_buffer_update_cycles: int = 100,
-    stop_dirs=["/.git/", "/node_modules/", "/__pycache__/"],
+    # Each buffered doc holds up to ext_parser.MAX_TEXT_CHARS twice (FTS + vector),
+    # so this also caps the buffered text size.
+    slow_buffer_update_cycles: int = 10,
+    stop_dirs=DEFAULT_STOP_DIRS,
 ):
     target_dir = os.path.abspath(target_dir)
     scan_start_time = int(time.time())

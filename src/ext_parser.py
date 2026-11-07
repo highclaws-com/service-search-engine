@@ -4,6 +4,10 @@ from markitdown import MarkItDown
 import pymupdf4llm
 
 MAX_FILE_SIZE_BYTES = 64 * 1024 * 1024  # 64 MiB
+# Parsed bodies longer than this are omitted (filename-only indexing). Embedding
+# runs on CPU at a few chunks/s, so this bounds per-file indexing time (~290
+# chunks) and, together with the indexer's flush size, the buffered text size.
+MAX_TEXT_CHARS = 512 * 1024
 
 # Reuse the MarkItDown instance to avoid re-initialization overhead
 _md_instance = MarkItDown()
@@ -109,6 +113,10 @@ def parse_file(filepath):
             result["text"] = _parse_txt(filepath)
         except Exception:
             pass
+
+    # Oversized parsed bodies are omitted like oversized files.
+    if result["text"] is not None and len(result["text"]) > MAX_TEXT_CHARS:
+        result["text"] = None
 
     return result
 
