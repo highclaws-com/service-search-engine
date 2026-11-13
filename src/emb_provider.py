@@ -7,9 +7,10 @@ from emb_config import MODEL_DIR
 # Load the ONNX model and tokenizer globally so they are loaded once and reused.
 # "ibm-granite/granite-embedding-97m-multilingual-r2" outputs 384-dimensional vectors.
 _tokenizer = Tokenizer.from_file(f"{MODEL_DIR}/tokenizer.json")
-# Cap ONNX Runtime threads so background indexing doesn't saturate the host's CPUs.
+# Cap ONNX Runtime threads so background indexing doesn't saturate the host's CPUs
+# (sandboxes may only have 2 vCPUs; leave at least one for everything else).
 _session_options = ort.SessionOptions()
-_session_options.intra_op_num_threads = 2
+_session_options.intra_op_num_threads = 1
 _session_options.inter_op_num_threads = 1
 _session = ort.InferenceSession(f"{MODEL_DIR}/model.onnx", sess_options=_session_options)
 
