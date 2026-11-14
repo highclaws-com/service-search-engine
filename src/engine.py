@@ -61,6 +61,11 @@ class EngineManager:
                     )
                 """)
 
+    # Rebuild only after this fraction of rows was inserted/deleted since last build.
+    VECTOR_INDEX_REBUILD_RATIO = 0.2
+    # Don't build the vector index at all below this many chunks.
+    VECTOR_INDEX_MIN_ROWS = 1_000
+
     def optimize_vector_index(self):
         with self._get_connection() as conn:
             with conn.cursor() as cur:
@@ -68,9 +73,29 @@ class EngineManager:
                 cur.execute("SELECT COUNT(*) FROM document_vec_chunks")
                 row_count = cur.fetchone()[0]
 
-                if row_count < 1_000:
+                if row_count < self.VECTOR_INDEX_MIN_ROWS:
                     print(f"Skipping vector index build: only {row_count} chunks.")
                     return
+
+                # Gets two numbers:
+                # 1. How many rows have been added or deleted so far (in total).
+                # 2. The same number as it was at the last build. It is saved on
+                #    the index as a note by the COMMENT ON INDEX line at the end
+                #    of this function; no index means no note.
+                # If the difference is under 20% of the rows, skip the rebuild.
+                cur.execute("""
+                    SELECT n_tup_ins + n_tup_del,
+                           obj_description(to_regclass('idx_vec_vector'), 'pg_class')
+                    FROM pg_stat_user_tables
+                    WHERE relid = 'document_vec_chunks'::regclass
+                """)
+                changes, prev_changes = cur.fetchone()
+                if prev_changes and prev_changes.isdigit():
+                    delta = changes - int(prev_changes)
+                    # Negative means Postgres reset its totals; fall through and rebuild.
+                    if 0 <= delta < self.VECTOR_INDEX_REBUILD_RATIO * row_count:
+                        print(f"Skipping vector index rebuild: {delta} rows changed since last build.")
+                        return
 
                 # Formula ref: https://github.com/pgvector/pgvector#ivfflat
                 if row_count < 1_000_000:
@@ -90,6 +115,9 @@ class EngineManager:
                     WITH (lists = {centroids})
                     """
                 )
+                # Write the current total of added + deleted rows onto the new index,
+                # so the next run can see how much changed since this build.
+                cur.execute(f"COMMENT ON INDEX idx_vec_vector IS '{int(changes)}'")
 
     @classmethod
     def split_chunks(cls, text: str, max_chars=1000, overlap=None):
